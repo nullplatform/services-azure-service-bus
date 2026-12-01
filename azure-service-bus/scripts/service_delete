@@ -1,0 +1,38 @@
+#!/bin/bash
+# shellcheck source-path=SCRIPTDIR
+# delete: refuses while applications are linked, then destroys the queue or topic (and its messages).
+set -euo pipefail
+# shellcheck source=lib/context
+source "$SERVICE_PATH/scripts/lib/context"
+# shellcheck source=lib/tofu
+source "$SERVICE_PATH/scripts/lib/tofu"
+
+if [ -z "$ENTITY_NAME" ]; then
+  # The create failed before storing the entity: nothing of this service exists in Azure.
+  echo "Service $SERVICE_ID has no entity stored; nothing to delete"
+  exit 0
+fi
+validate_entity
+
+"$SERVICE_PATH/scripts/assert_no_links"
+
+VARS=$(jq -n \
+  --arg subscription_id "$SUBSCRIPTION_ID" \
+  --arg resource_group_name "$RESOURCE_GROUP" \
+  --arg namespace_name "$NAMESPACE_NAME" \
+  --arg entity_type "$ENTITY_TYPE" \
+  --arg entity_name "$ENTITY_NAME" \
+  --argjson subscriptions "$(echo "$STORED" | jq -c '.subscriptions // []')" \
+  '{subscription_id: $subscription_id, resource_group_name: $resource_group_name,
+    namespace_name: $namespace_name, entity_type: $entity_type, entity_name: $entity_name,
+    subscriptions: $subscriptions}')
+
+# Deleting the topic deletes its subscriptions with it: importing the entity is enough.
+if [ "$ENTITY_TYPE" = "queue" ]; then
+  IMPORT="azurerm_servicebus_queue.this[0]=$NAMESPACE_ID/queues/$ENTITY_NAME"
+else
+  IMPORT="azurerm_servicebus_topic.this[0]=$NAMESPACE_ID/topics/$ENTITY_NAME"
+fi
+
+run_tofu deployment "$SERVICE_ID/entity" destroy "$VARS" "$IMPORT"
+echo "Deleted $ENTITY_TYPE $ENTITY_NAME from $NAMESPACE_NAME"

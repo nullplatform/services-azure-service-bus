@@ -1,0 +1,117 @@
+#!/bin/bash
+# Sourced by every action script: action ids, static configuration, and the service's entity.
+# shellcheck disable=SC2034  # the variables are read by the scripts that source this file
+
+die() {
+  echo "ERROR: $*" >&2
+  exit 1
+}
+
+SERVICE_ID=$(echo "$CONTEXT" | jq -r '.service.id // empty')
+SERVICE_SLUG=$(echo "$CONTEXT" | jq -r '.service.slug // empty')
+ACTION_ID=$(echo "$CONTEXT" | jq -r '.id // empty')
+ACTION_TYPE=$(echo "$CONTEXT" | jq -r '.type // empty')
+LINK_ID=$(echo "$CONTEXT" | jq -r '.link.id // empty')
+[ -n "$SERVICE_ID" ] || die "service id missing from the action context"
+
+# --- Static configuration ----------------------------------------------------
+# values.yaml wins over the worker environment: a value set there is a pin. The
+# file is flat (key: "value"), so grep reads it without adding yq to the image.
+VALUES_FILE="$SERVICE_PATH/values.yaml"
+yaml_value() {
+  grep -E "^$1:" "$VALUES_FILE" 2>/dev/null | head -1 |
+    sed -E "s/^$1:[[:space:]]*//; s/[[:space:]]*#.*$//; s/^[\"']//; s/[\"']$//" || true
+}
+
+NAMESPACE_NAME=$(yaml_value servicebus_namespace)
+NAMESPACE_NAME="${NAMESPACE_NAME:-${SERVICEBUS_NAMESPACE:-}}"
+RESOURCE_GROUP=$(yaml_value resource_group_name)
+RESOURCE_GROUP="${RESOURCE_GROUP:-${SERVICEBUS_RESOURCE_GROUP:-${RESOURCE_GROUP:-}}}"
+# A nullplatform Azure agent carries AZURE_*; the azurerm provider reads ARM_*.
+export ARM_CLIENT_ID="${ARM_CLIENT_ID:-${AZURE_CLIENT_ID:-}}"
+export ARM_CLIENT_SECRET="${ARM_CLIENT_SECRET:-${AZURE_CLIENT_SECRET:-}}"
+export ARM_TENANT_ID="${ARM_TENANT_ID:-${AZURE_TENANT_ID:-}}"
+SUBSCRIPTION_ID="${ARM_SUBSCRIPTION_ID:-${AZURE_SUBSCRIPTION_ID:-}}"
+export ARM_SUBSCRIPTION_ID="$SUBSCRIPTION_ID"
+
+[ -n "$NAMESPACE_NAME" ] || die "no Service Bus namespace: set SERVICEBUS_NAMESPACE on the worker (README, Install)"
+[ -n "$RESOURCE_GROUP" ] || die "no resource group: set SERVICEBUS_RESOURCE_GROUP (or RESOURCE_GROUP) on the worker"
+[ -n "$SUBSCRIPTION_ID" ] || die "no Azure subscription: set AZURE_SUBSCRIPTION_ID or ARM_SUBSCRIPTION_ID on the worker"
+# Azure namespace and resource group naming rules; both end up in resource ids.
+[[ "$NAMESPACE_NAME" =~ ^[A-Za-z][A-Za-z0-9-]{4,48}[A-Za-z0-9]$ ]] || die "invalid Service Bus namespace name '$NAMESPACE_NAME'"
+[[ "$RESOURCE_GROUP" =~ ^[-A-Za-z0-9._()]{1,90}$ ]] || die "invalid resource group name '$RESOURCE_GROUP'"
+[[ "$SUBSCRIPTION_ID" =~ ^[0-9a-fA-F-]{36}$ ]] || die "invalid Azure subscription id '$SUBSCRIPTION_ID'"
+
+NAMESPACE_ID="/subscriptions/$SUBSCRIPTION_ID/resourceGroups/$RESOURCE_GROUP/providers/Microsoft.ServiceBus/namespaces/$NAMESPACE_NAME"
+NAMESPACE_FQDN="$NAMESPACE_NAME.servicebus.windows.net"
+
+# --- The service's entity ----------------------------------------------------
+# On the service create, everything comes from the action parameters. Afterwards the
+# entity (type and name) is read from the stored service only: a caller passing other
+# attributes in an action cannot point the worker at someone else's queue or topic.
+IS_SERVICE_CREATE=false
+if [ "$ACTION_TYPE" = "create" ] && [ -z "$LINK_ID" ]; then
+  IS_SERVICE_CREATE=true
+fi
+
+if [ "$IS_SERVICE_CREATE" = "true" ]; then
+  STORED='{}'
+else
+  STORED_RAW=$(np service read --id "$SERVICE_ID" --format json) ||
+    die "could not read service $SERVICE_ID"
+  STORED=$(echo "$STORED_RAW" | jq -c '.attributes // {}') ||
+    die "could not parse the attributes of service $SERVICE_ID"
+fi
+
+# A parameter of this action (flat or under .attributes), else the stored value.
+param() {
+  echo "$CONTEXT" | jq -c --arg k "$1" --argjson stored "$STORED" '
+    [.parameters[$k], .parameters.attributes[$k], $stored[$k]] | map(select(. != null)) | .[0] // null'
+}
+
+if [ "$IS_SERVICE_CREATE" = "true" ]; then
+  ENTITY_TYPE=$(param entity_type | jq -r '. // "queue"')
+  ENTITY_NAME=$(param entity_name | jq -r '. // ""')
+  if [ -z "$ENTITY_NAME" ]; then
+    # <slug>-<first 8 alphanumerics of the service id>: unique in a namespace shared by many services.
+    slug_part=$(printf '%s' "$SERVICE_SLUG" | tr '[:upper:]' '[:lower:]' | sed 's/[^a-z0-9._-]/-/g; s/--*/-/g; s/^[-._]*//' | cut -c1-200 | sed 's/[-._]*$//')
+    id_part=$(printf '%s' "$SERVICE_ID" | tr '[:upper:]' '[:lower:]' | tr -cd 'a-z0-9' | cut -c1-8)
+    ENTITY_NAME="${slug_part:+$slug_part-}$id_part"
+  fi
+else
+  ENTITY_TYPE=$(echo "$STORED" | jq -r '.entity_type // empty')
+  ENTITY_NAME=$(echo "$STORED" | jq -r '.entity_name // empty')
+fi
+
+SUBSCRIPTIONS=$(param subscriptions | jq -c '. // []')
+MAX_DELIVERY_COUNT=$(param max_delivery_count | jq -r '. // 10')
+MESSAGE_TTL=$(param message_ttl | jq -r '. // ""')
+
+export SERVICE_ID SERVICE_SLUG ACTION_ID ACTION_TYPE LINK_ID
+export NAMESPACE_NAME NAMESPACE_ID NAMESPACE_FQDN RESOURCE_GROUP SUBSCRIPTION_ID
+export ENTITY_TYPE ENTITY_NAME SUBSCRIPTIONS MAX_DELIVERY_COUNT MESSAGE_TTL
+
+# Validates the entity before it reaches tofu. The link and delete paths only need it to exist.
+validate_entity() {
+  [[ "$ENTITY_TYPE" =~ ^(queue|topic)$ ]] || die "entity_type must be queue or topic, got '$ENTITY_TYPE'"
+  # Length apart: POSIX regex repetition tops out at 255, so {0,258} never matches.
+  [[ "$ENTITY_NAME" =~ ^[A-Za-z0-9]([A-Za-z0-9._-]*[A-Za-z0-9])?$ ]] && [ "${#ENTITY_NAME}" -le 260 ] ||
+    die "invalid queue/topic name '$ENTITY_NAME'"
+}
+
+validate_settings() {
+  echo "$SUBSCRIPTIONS" | jq -e 'type == "array" and all(.[]; type == "string")' >/dev/null ||
+    die "subscriptions must be a list of names"
+  if [ "$ENTITY_TYPE" = "queue" ] && [ "$(echo "$SUBSCRIPTIONS" | jq 'length')" -gt 0 ]; then
+    die "subscriptions only apply to a topic; this service is a queue"
+  fi
+  echo "$SUBSCRIPTIONS" | jq -e 'length == (unique | length)' >/dev/null || die "subscriptions has repeated names"
+  local sub
+  while IFS= read -r sub; do
+    [[ "$sub" =~ ^[A-Za-z0-9]([A-Za-z0-9._-]{0,48}[A-Za-z0-9])?$ ]] || die "invalid subscription name '$sub'"
+  done < <(echo "$SUBSCRIPTIONS" | jq -r '.[]')
+  [[ "$MAX_DELIVERY_COUNT" =~ ^[0-9]+$ ]] && [ "$MAX_DELIVERY_COUNT" -ge 1 ] && [ "$MAX_DELIVERY_COUNT" -le 2000 ] ||
+    die "max_delivery_count must be between 1 and 2000, got '$MAX_DELIVERY_COUNT'"
+  [ -z "$MESSAGE_TTL" ] || [[ "$MESSAGE_TTL" =~ ^P([0-9]+[YMWD])*(T([0-9]+[HMS])+)?$ && "$MESSAGE_TTL" != "P" ]] ||
+    die "message_ttl must be an ISO 8601 duration such as P14D or PT1H, got '$MESSAGE_TTL'"
+}
