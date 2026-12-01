@@ -46,8 +46,8 @@
         },
         "servicebus_connection_string": {
           "type": "string",
-          "title": "SERVICEBUS_CONNECTION_STRING",
-          "description": "Connection string of this link's shared access policy (delivered as a secret env var)",
+          "title": "Connection string",
+          "description": "Connection string of this link's shared access policy, exported as the secret <SERVICE_SLUG>_SERVICEBUS_CONNECTION_STRING",
           "export": {"type": "environment_variable", "secret": true},
           "secret": true,
           "visibleOn": [],
@@ -56,8 +56,8 @@
         },
         "servicebus_namespace": {
           "type": "string",
-          "title": "SERVICEBUS_NAMESPACE",
-          "description": "Fully qualified namespace (<namespace>.servicebus.windows.net), exported as env var",
+          "title": "Namespace",
+          "description": "Fully qualified namespace (<namespace>.servicebus.windows.net), exported as <SERVICE_SLUG>_SERVICEBUS_NAMESPACE",
           "export": true,
           "visibleOn": ["read"],
           "editableOn": [],
@@ -65,8 +65,8 @@
         },
         "servicebus_entity_name": {
           "type": "string",
-          "title": "SERVICEBUS_ENTITY_NAME",
-          "description": "Name of the queue or topic, exported as env var",
+          "title": "Queue or topic",
+          "description": "Name of the queue or topic, exported as <SERVICE_SLUG>_SERVICEBUS_ENTITY_NAME",
           "export": true,
           "visibleOn": ["read"],
           "editableOn": [],
@@ -74,8 +74,8 @@
         },
         "servicebus_subscriptions": {
           "type": "string",
-          "title": "SERVICEBUS_SUBSCRIPTIONS",
-          "description": "Topics only: the topic's subscriptions, comma-separated, exported as env var",
+          "title": "Subscriptions",
+          "description": "Topics only: the topic's subscriptions, comma-separated, exported as <SERVICE_SLUG>_SERVICEBUS_SUBSCRIPTIONS",
           "export": true,
           "visibleOn": ["read"],
           "editableOn": [],

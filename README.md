@@ -3,6 +3,7 @@
 Nullplatform **dependency service** that creates an **Azure Service Bus queue, or a topic with its
 subscriptions**, inside an existing Service Bus namespace. Each application link gets its own shared
 access policy on that queue or topic, and receives its connection string as a secret environment variable.
+Variables are named `<SLUG>_SERVICEBUS_*`, where `<SLUG>` is the service's slug in upper case.
 
 ## What it does
 
@@ -26,14 +27,16 @@ the queue or topic** (not on the namespace), with the rights chosen when linking
 | Listen | on | receiving: from the queue, or from any subscription of the topic |
 | Manage | off | managing the entity. Azure requires Send and Listen with it |
 
-The application receives:
+The application receives these variables. nullplatform names each one `<service slug>_<attribute>` in
+upper case, so a service `orders-events` delivers `ORDERS_EVENTS_SERVICEBUS_CONNECTION_STRING`, and two
+Service Bus services linked to one application never collide:
 
 | Variable | Value |
 | :---- | :---- |
-| `SERVICEBUS_CONNECTION_STRING` | The policy's connection string, as a secret variable |
-| `SERVICEBUS_NAMESPACE` | `<namespace>.servicebus.windows.net` |
-| `SERVICEBUS_ENTITY_NAME` | The queue or topic name |
-| `SERVICEBUS_SUBSCRIPTIONS` | Topics: the subscriptions, comma-separated. Empty for a queue |
+| `<SLUG>_SERVICEBUS_CONNECTION_STRING` | The policy's connection string, as a secret variable |
+| `<SLUG>_SERVICEBUS_NAMESPACE` | `<namespace>.servicebus.windows.net` |
+| `<SLUG>_SERVICEBUS_ENTITY_NAME` | The queue or topic name |
+| `<SLUG>_SERVICEBUS_SUBSCRIPTIONS` | Topics: the subscriptions, comma-separated. Empty for a queue |
 
 Unlinking deletes the policy, which revokes the connection string at once.
 

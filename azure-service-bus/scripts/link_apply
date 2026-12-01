@@ -58,4 +58,4 @@ ATTRS=$(jq -n \
     servicebus_namespace: $namespace, servicebus_entity_name: $entity,
     servicebus_subscriptions: $subscriptions, policy_name: $policy}')
 np link patch --id "$LINK_ID" --body "$(jq -n --argjson attrs "$ATTRS" '{attributes: $attrs}')" >/dev/null
-echo "Link $LINK_ID: SERVICEBUS_NAMESPACE=$NAMESPACE_FQDN SERVICEBUS_ENTITY_NAME=$ENTITY_NAME SERVICEBUS_CONNECTION_STRING=****"
+echo "Link $LINK_ID: servicebus_namespace=$NAMESPACE_FQDN servicebus_entity_name=$ENTITY_NAME servicebus_connection_string=****"
