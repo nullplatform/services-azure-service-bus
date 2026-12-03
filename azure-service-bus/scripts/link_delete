@@ -1,0 +1,31 @@
+#!/bin/bash
+# shellcheck source-path=SCRIPTDIR
+# unlink: deletes the link's shared access policy, which revokes its connection string.
+set -euo pipefail
+# shellcheck source=lib/context
+source "$SERVICE_PATH/scripts/lib/context"
+# shellcheck source=lib/tofu
+source "$SERVICE_PATH/scripts/lib/tofu"
+
+: "${LINK_ID:?LINK_ID is required}"
+if [ -z "$ENTITY_NAME" ]; then
+  echo "The service has no queue or topic; nothing to revoke"
+  exit 0
+fi
+validate_entity
+
+POLICY_NAME="np-link-$(printf '%s' "$LINK_ID" | tr -cd 'A-Za-z0-9-')"
+VARS=$(jq -n \
+  --arg subscription_id "$SUBSCRIPTION_ID" \
+  --arg resource_group_name "$RESOURCE_GROUP" \
+  --arg namespace_name "$NAMESPACE_NAME" \
+  --arg entity_type "$ENTITY_TYPE" \
+  --arg entity_name "$ENTITY_NAME" \
+  --arg policy_name "$POLICY_NAME" \
+  '{subscription_id: $subscription_id, resource_group_name: $resource_group_name,
+    namespace_name: $namespace_name, entity_type: $entity_type, entity_name: $entity_name,
+    policy_name: $policy_name}')
+
+run_tofu permissions "$SERVICE_ID/links/$LINK_ID" destroy "$VARS" \
+  "azurerm_servicebus_${ENTITY_TYPE}_authorization_rule.this[0]=$NAMESPACE_ID/${ENTITY_TYPE}s/$ENTITY_NAME/authorizationRules/$POLICY_NAME"
+echo "Revoked policy $POLICY_NAME on $ENTITY_TYPE $ENTITY_NAME"

@@ -1,0 +1,58 @@
+#!/bin/bash
+# shellcheck source-path=SCRIPTDIR
+# create / update: the queue, or the topic and its subscriptions, inside the configured namespace.
+set -euo pipefail
+# shellcheck source=lib/context
+source "$SERVICE_PATH/scripts/lib/context"
+# shellcheck source=lib/tofu
+source "$SERVICE_PATH/scripts/lib/tofu"
+
+validate_entity
+validate_settings
+echo "service=$SERVICE_ID action=$ACTION_TYPE $ENTITY_TYPE=$ENTITY_NAME namespace=$NAMESPACE_NAME subscriptions=$(echo "$SUBSCRIPTIONS" | jq -r 'join(",")')"
+
+VARS=$(jq -n \
+  --arg subscription_id "$SUBSCRIPTION_ID" \
+  --arg resource_group_name "$RESOURCE_GROUP" \
+  --arg namespace_name "$NAMESPACE_NAME" \
+  --arg entity_type "$ENTITY_TYPE" \
+  --arg entity_name "$ENTITY_NAME" \
+  --argjson subscriptions "$SUBSCRIPTIONS" \
+  --argjson max_delivery_count "$MAX_DELIVERY_COUNT" \
+  --arg message_ttl "$MESSAGE_TTL" \
+  '{subscription_id: $subscription_id, resource_group_name: $resource_group_name,
+    namespace_name: $namespace_name, entity_type: $entity_type, entity_name: $entity_name,
+    subscriptions: $subscriptions, max_delivery_count: $max_delivery_count,
+    message_ttl: (if $message_ttl == "" then null else $message_ttl end)}')
+
+# On update the entity already belongs to this service: re-import it if the state was lost.
+IMPORTS=()
+if [ "$IS_SERVICE_CREATE" = "false" ]; then
+  if [ "$ENTITY_TYPE" = "queue" ]; then
+    IMPORTS+=("azurerm_servicebus_queue.this[0]=$NAMESPACE_ID/queues/$ENTITY_NAME")
+  else
+    IMPORTS+=("azurerm_servicebus_topic.this[0]=$NAMESPACE_ID/topics/$ENTITY_NAME")
+    while IFS= read -r sub; do
+      IMPORTS+=("azurerm_servicebus_subscription.this[\"$sub\"]=$NAMESPACE_ID/topics/$ENTITY_NAME/subscriptions/$sub")
+    done < <(echo "$STORED" | jq -r '.subscriptions // [] | .[]')
+  fi
+fi
+
+run_tofu deployment "$SERVICE_ID/entity" apply "$VARS" ${IMPORTS[@]+"${IMPORTS[@]}"}
+
+ENDPOINT=$(tofu -chdir="$TOFU_WORK_DIR" output -raw endpoint)
+CREATED_SUBSCRIPTIONS=$(tofu -chdir="$TOFU_WORK_DIR" output -json subscriptions)
+
+ATTRIBUTES=$(jq -n \
+  --arg entity_type "$ENTITY_TYPE" \
+  --arg entity_name "$ENTITY_NAME" \
+  --argjson subscriptions "$CREATED_SUBSCRIPTIONS" \
+  --argjson max_delivery_count "$MAX_DELIVERY_COUNT" \
+  --arg message_ttl "$MESSAGE_TTL" \
+  --arg namespace_name "$NAMESPACE_NAME" \
+  --arg endpoint "$ENDPOINT" \
+  '{entity_type: $entity_type, entity_name: $entity_name, subscriptions: $subscriptions,
+    max_delivery_count: $max_delivery_count, message_ttl: $message_ttl,
+    namespace_name: $namespace_name, endpoint: $endpoint}')
+np service patch --id "$SERVICE_ID" --body "$(jq -n --argjson attrs "$ATTRIBUTES" '{attributes: $attrs}')" >/dev/null
+echo "Service attributes stored: $ENTITY_TYPE $ENTITY_NAME in $NAMESPACE_NAME"

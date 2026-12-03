@@ -1,0 +1,61 @@
+#!/bin/bash
+# shellcheck source-path=SCRIPTDIR
+# link / link-update: a shared access policy for this link on the service's queue or topic,
+# handed to the application through the link's exported attributes.
+set -euo pipefail
+# shellcheck source=lib/context
+source "$SERVICE_PATH/scripts/lib/context"
+# shellcheck source=lib/tofu
+source "$SERVICE_PATH/scripts/lib/tofu"
+
+: "${LINK_ID:?LINK_ID is required}"
+[ -n "$ENTITY_NAME" ] || die "the service has no queue or topic yet; wait for its creation to finish"
+validate_entity
+
+# Permissions are set on the link create and fixed afterwards.
+PERMS=$(echo "$CONTEXT" | jq -c '.parameters.permissions // .parameters.attributes.permissions // .link.attributes.permissions // {}')
+SEND=$(echo "$PERMS" | jq -r 'if .send == null then true else .send end')
+LISTEN=$(echo "$PERMS" | jq -r 'if .listen == null then true else .listen end')
+MANAGE=$(echo "$PERMS" | jq -r 'if .manage == null then false else .manage end')
+for v in "$SEND" "$LISTEN" "$MANAGE"; do
+  [[ "$v" =~ ^(true|false)$ ]] || die "permissions must be booleans, got '$v'"
+done
+[ "$SEND" = "true" ] || [ "$LISTEN" = "true" ] || die "the link needs at least Send or Listen"
+[ "$MANAGE" = "false" ] || { [ "$SEND" = "true" ] && [ "$LISTEN" = "true" ]; } || die "Manage requires Send and Listen"
+
+POLICY_NAME="np-link-$(printf '%s' "$LINK_ID" | tr -cd 'A-Za-z0-9-')"
+echo "link=$LINK_ID $ENTITY_TYPE=$ENTITY_NAME policy=$POLICY_NAME send=$SEND listen=$LISTEN manage=$MANAGE"
+
+VARS=$(jq -n \
+  --arg subscription_id "$SUBSCRIPTION_ID" \
+  --arg resource_group_name "$RESOURCE_GROUP" \
+  --arg namespace_name "$NAMESPACE_NAME" \
+  --arg entity_type "$ENTITY_TYPE" \
+  --arg entity_name "$ENTITY_NAME" \
+  --arg policy_name "$POLICY_NAME" \
+  --argjson send "$SEND" --argjson listen "$LISTEN" --argjson manage "$MANAGE" \
+  '{subscription_id: $subscription_id, resource_group_name: $resource_group_name,
+    namespace_name: $namespace_name, entity_type: $entity_type, entity_name: $entity_name,
+    policy_name: $policy_name, send: $send, listen: $listen, manage: $manage}')
+
+IMPORTS=()
+if [ "$ACTION_TYPE" != "create" ]; then
+  IMPORTS+=("azurerm_servicebus_${ENTITY_TYPE}_authorization_rule.this[0]=$NAMESPACE_ID/${ENTITY_TYPE}s/$ENTITY_NAME/authorizationRules/$POLICY_NAME")
+fi
+run_tofu permissions "$SERVICE_ID/links/$LINK_ID" apply "$VARS" ${IMPORTS[@]+"${IMPORTS[@]}"}
+
+CONNECTION_STRING=$(tofu -chdir="$TOFU_WORK_DIR" output -raw connection_string)
+[ -n "$CONNECTION_STRING" ] || die "the policy has no connection string"
+
+ATTRS=$(jq -n \
+  --argjson permissions "$(jq -n --argjson s "$SEND" --argjson l "$LISTEN" --argjson m "$MANAGE" '{send: $s, listen: $l, manage: $m}')" \
+  --arg connection_string "$CONNECTION_STRING" \
+  --arg namespace "$NAMESPACE_FQDN" \
+  --arg entity "$ENTITY_NAME" \
+  --arg subscriptions "$(echo "$STORED" | jq -r '.subscriptions // [] | join(",")')" \
+  --arg policy "$POLICY_NAME" \
+  '{permissions: $permissions, servicebus_connection_string: $connection_string,
+    servicebus_namespace: $namespace, servicebus_entity_name: $entity,
+    servicebus_subscriptions: $subscriptions, policy_name: $policy}')
+np link patch --id "$LINK_ID" --body "$(jq -n --argjson attrs "$ATTRS" '{attributes: $attrs}')" >/dev/null
+echo "Link $LINK_ID: servicebus_namespace=$NAMESPACE_FQDN servicebus_entity_name=$ENTITY_NAME servicebus_connection_string=****"
