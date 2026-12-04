@@ -2,7 +2,7 @@
 # Worker image: the bridge runs the entrypoint on every action. This image adds OpenTofu
 # and bakes the service in. No azure-cli: the azurerm provider authenticates from the
 # ARM_* environment the worker receives, and nothing in scripts/ shells out to `az`.
-FROM public.ecr.aws/nullplatform/scopes/worker-bridge:2.0.7
+FROM public.ecr.aws/nullplatform/scopes/worker-bridge:2.0.9
 
 # OpenTofu, pinned. Keep TOFU_VERSION in sync with do_tofu's download fallback.
 ARG TOFU_VERSION=1.13.9
