@@ -49,7 +49,7 @@ azure-service-bus/
   scripts/      one script per action; lib/context (configuration, the service's entity) and lib/tofu
   deployment/   OpenTofu: the queue, or the topic and its subscriptions
   permissions/  OpenTofu: the shared access policy of a link
-  specs/        service-spec.json.tpl and links/connect.json.tpl
+  specs/        service-spec.json.tpl, links/connect.json.tpl and requirements/azure (the worker's Azure role)
   publish/      publishes the service as the package np-azure-service-bus (release workflow only)
   values.yaml   static configuration, optional
 Dockerfile      worker image: worker-bridge + OpenTofu + this service
@@ -80,7 +80,29 @@ The service is published as the package `np-azure-service-bus` (specification "A
 visible to every organization. How installing a package works, how to upgrade and when to fork instead
 are in the [package installation guide](https://docs.nullplatform.com/docs/packages/install).
 
+Installing it touches two layers:
+
+| Layer | What | Module |
+| :---- | :---- | :---- |
+| infrastructure (Azure credentials) | The worker's role on the namespace and the tfstate container | [`azure-service-bus/specs/requirements/azure`](./azure-service-bus/specs/requirements/azure) |
+| nullplatform (nullplatform API key) | The installation of the package and the agent channel | tofu-modules' `service_package_installation` |
+
+Pick ONE release of this repository (the latest is on its
+[releases page](https://github.com/nullplatform/services-azure-service-bus/releases)) and use its version in
+every `ref` and `package_version` below: the role is the one the worker of that same release needs.
+
 ```hcl
+# ── infrastructure layer ─────────────────────────────────────────────
+# Run with an identity that can create roles and role assignments on the namespace
+# (Owner or User Access Administrator there).
+module "service_bus_requirements" {
+  source = "git::https://github.com/nullplatform/services-azure-service-bus.git//azure-service-bus/specs/requirements/azure?ref=vX.Y.Z"
+
+  principal_id            = "<object id of the worker's service principal>" # not its client id
+  servicebus_namespace_id = "<the namespace's resource id>"
+  tfstate_container_id    = "<the tfstate container's Resource Manager id>" # null without Azure state
+}
+
 # ── agent ────────────────────────────────────────────────────────────
 # In tofu-modules' nullplatform/agent:
   worker_orchestrated_packages = ["np-azure-service-bus"]
@@ -125,8 +147,9 @@ Prerequisites: an agent whose `TAGS` match the channel's `tags_selectors`, with
 ### Azure permissions
 
 The identity of the worker manages entities and policies (control plane), so the data-plane roles
-(Azure Service Bus Data Owner/Sender/Receiver) do not help. Grant it, **on the namespace**, either
-**Contributor** or a custom role with:
+(Azure Service Bus Data Owner/Sender/Receiver) do not help. The
+[requirements module](./azure-service-bus/specs/requirements/azure) grants it, **on the namespace**, a custom
+role with exactly these (granting **Contributor** there by hand works too):
 
 - `Microsoft.ServiceBus/namespaces/read`
 - `Microsoft.ServiceBus/namespaces/queues/*` and `Microsoft.ServiceBus/namespaces/topics/*`
