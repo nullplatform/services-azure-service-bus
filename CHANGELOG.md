@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.1.0](https://github.com/nullplatform/services-azure-service-bus/compare/v1.0.0...v1.1.0) (2026-12-09)
+
+
+### Features
+
+* add an Azure requirements module for the worker's permissions ([#4](https://github.com/nullplatform/services-azure-service-bus/issues/4)) ([af8221e](https://github.com/nullplatform/services-azure-service-bus/commit/af8221e97c5dc294792071bf5eb7260c11698d53))
+
 ## 1.0.0 (2026-12-03)
 
 
